@@ -1,0 +1,296 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <!-- Controles principais -->
+    <section class="controls-section">
+        <div class="card">
+            <div class="search-header">
+                <h2>🔍 Iniciar Busca</h2>
+                <p class="search-description">Configure os parâmetros abaixo para buscar imóveis nos sites selecionados. Os resultados serão salvos automaticamente no banco de dados.</p>
+            </div>
+            <form id="scrapeForm" class="scrape-form">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="cep">Buscar por CEP (opcional)</label>
+                        <div style="display: flex; gap: 0.5rem;">
+                            <input type="text" id="cep" name="cep" placeholder="Ex: 11013-100" maxlength="9" style="flex: 1;">
+                            <button type="button" class="btn btn-secondary" id="btnBuscarCep" style="padding: 0.75rem 1rem;">Buscar</button>
+                        </div>
+                        <small>Digite o CEP e clique em "Buscar" para preencher automaticamente</small>
+                    </div>
+                </div>
+                
+                <div class="form-group">
+                    <label for="city">Cidade</label>
+                    <input type="text" id="city" name="city" placeholder="Ex: Santos ou santos-sp" required>
+                    <small>Pode digitar o nome da cidade ou usar o formato cidade-estado. O CEP preenche automaticamente.</small>
+                </div>
+                
+                <div class="form-row form-row-split">
+                    <div class="form-group">
+                        <label>Tipo de Imóvel (pode selecionar múltiplos)</label>
+                        <div class="checkbox-group">
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="property_type" value="apartamento" checked>
+                                <span>Apartamento</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="property_type" value="casa">
+                                <span>Casa</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="property_type" value="kitnet">
+                                <span>Kitnet</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="property_type" value="studio">
+                                <span>Studio</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="property_type" value="sobrado">
+                                <span>Sobrado</span>
+                            </label>
+                        </div>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label>Sites (selecione os que deseja buscar)</label>
+                        <div class="checkbox-group">
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="sites" value="zapimoveis" checked>
+                                <span>Zap Imóveis</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="sites" value="vivareal" checked>
+                                <span>Viva Real</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="sites" value="imovelweb" checked>
+                                <span>ImovelWeb</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="sites" value="quintoandar" checked>
+                                <span>QuintoAndar</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="sites" value="loft" checked>
+                                <span>Loft</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="sites" value="r3imoveis" checked>
+                                <span>R3 Imóveis</span>
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="sites" value="chavesnamao" checked>
+                                <span>Chaves na Mão</span>
+                            </label>
+                        </div>
+                        <div class="sites-buttons">
+                            <button type="button" class="btn btn-secondary" id="btnSelectAllSites">Selecionar Todos</button>
+                            <button type="button" class="btn btn-secondary" id="btnDeselectAllSites">Desmarcar Todos</button>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="scrape-filters">
+                    <h3 style="margin-top: 1rem; margin-bottom: 0.5rem; font-size: 1.1rem;">Filtros de Busca (Opcional)</h3>
+                    <small style="color: var(--text-secondary); display: block; margin-bottom: 1rem;">
+                        Estes filtros serão aplicados durante a busca nos sites. Deixe em branco para buscar todos os imóveis.
+                    </small>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="scrape_quartos">Quartos (mínimo)</label>
+                            <input type="number" id="scrape_quartos" min="0" placeholder="Ex: 2">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label for="scrape_banheiros">Banheiros (mínimo)</label>
+                            <input type="number" id="scrape_banheiros" min="0" placeholder="Ex: 1">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label for="scrape_vagas">Vagas (mínimo)</label>
+                            <input type="number" id="scrape_vagas" min="0" placeholder="Ex: 1">
+                        </div>
+                    </div>
+                    
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="scrape_preco_min">Preço Mínimo (R$)</label>
+                            <input type="number" id="scrape_preco_min" min="0" placeholder="Ex: 1000">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label for="scrape_preco_max">Preço Máximo (R$)</label>
+                            <input type="number" id="scrape_preco_max" min="0" placeholder="Ex: 5000">
+                        </div>
+                    </div>
+                    
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="scrape_area_min">Área Mínima (m²)</label>
+                            <input type="number" id="scrape_area_min" min="0" placeholder="Ex: 50">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label for="scrape_area_max">Área Máxima (m²)</label>
+                            <input type="number" id="scrape_area_max" min="0" placeholder="Ex: 150">
+                        </div>
+                    </div>
+                </div>
+                
+                <button type="submit" class="btn btn-primary" id="scrapeBtn">
+                    <span class="btn-text">Iniciar Busca</span>
+                    <span class="btn-loader" style="display: none;">⏳ Processando...</span>
+                </button>
+            </form>
+        </div>
+    </section>
+
+    <!-- Filtros -->
+    <section class="filters-section">
+        <div class="card">
+            <div class="filters-header">
+                <h2>Filtros</h2>
+                <button class="btn btn-secondary" id="toggleFilters">Mostrar/Ocultar Filtros</button>
+            </div>
+            <div class="filters-content" id="filtersContent" style="display: none;">
+                <div class="filters-grid">
+                    <div class="form-group">
+                        <label for="filter_site">Site</label>
+                        <select id="filter_site">
+                            <option value="">Todos</option>
+                        </select>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_city">Cidade</label>
+                        <input type="text" id="filter_city" placeholder="Filtrar por cidade">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_neighborhood">Bairro</label>
+                        <input type="text" id="filter_neighborhood" placeholder="Filtrar por bairro">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_bedrooms">Quartos (mínimo)</label>
+                        <input type="number" id="filter_bedrooms" min="0" placeholder="Ex: 2">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_bathrooms">Banheiros (mínimo)</label>
+                        <input type="number" id="filter_bathrooms" min="0" placeholder="Ex: 1">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_parking">Vagas (mínimo)</label>
+                        <input type="number" id="filter_parking" min="0" placeholder="Ex: 1">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_price_min">Preço Mínimo (R$)</label>
+                        <input type="number" id="filter_price_min" min="0" placeholder="Ex: 1000">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_price_max">Preço Máximo (R$)</label>
+                        <input type="number" id="filter_price_max" min="0" placeholder="Ex: 5000">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_total_min">Preço Total Mínimo (R$)</label>
+                        <input type="number" id="filter_total_min" min="0" placeholder="Aluguel + Cond + IPTU">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_total_max">Preço Total Máximo (R$)</label>
+                        <input type="number" id="filter_total_max" min="0" placeholder="Aluguel + Cond + IPTU">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_area_min">Área Mínima (m²)</label>
+                        <input type="number" id="filter_area_min" min="0" placeholder="Ex: 50">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="filter_area_max">Área Máxima (m²)</label>
+                        <input type="number" id="filter_area_max" min="0" placeholder="Ex: 150">
+                    </div>
+                    
+                    <div class="form-group full-width">
+                        <label for="filter_search">Buscar por endereço/bairro</label>
+                        <input type="text" id="filter_search" placeholder="Digite para buscar...">
+                    </div>
+                </div>
+                
+                <div class="filters-actions">
+                    <button class="btn btn-primary" id="applyFilters">Aplicar Filtros</button>
+                    <button class="btn btn-secondary" id="clearFilters">Limpar Filtros</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Estatísticas -->
+    <section class="stats-section">
+        <div class="stats-grid" id="statsGrid">
+            <!-- Estatísticas serão carregadas aqui -->
+        </div>
+    </section>
+
+    <!-- Lista de imóveis -->
+    <section class="properties-section">
+        <div class="properties-header">
+            <h2>Imóveis Encontrados</h2>
+            <div class="properties-header-actions">
+                <div class="sort-controls">
+                    <label for="sortBy">Ordenar por:</label>
+                    <select id="sortBy" class="sort-select">
+                        <option value="created_at">Data (mais recente)</option>
+                        <option value="price">Preço (menor primeiro)</option>
+                        <option value="price" data-order="desc">Preço (maior primeiro)</option>
+                        <option value="area">Área (menor primeiro)</option>
+                        <option value="area" data-order="desc">Área (maior primeiro)</option>
+                    </select>
+                </div>
+                <button type="button" class="btn btn-danger" id="btnDeleteAll" style="margin-left: 1rem;">
+                    🗑️ Deletar Todos
+                </button>
+            </div>
+        </div>
+        
+        <div class="properties-grid" id="propertiesGrid">
+            <div class="loading" id="loadingProperties">
+                <p>Carregando imóveis...</p>
+            </div>
+        </div>
+        
+        <div class="pagination" id="pagination">
+            <!-- Paginação será gerada aqui -->
+        </div>
+    </section>
+</div>
+
+<!-- Modal para detalhes do imóvel -->
+<div class="modal" id="propertyModal">
+    <div class="modal-content">
+        <span class="modal-close">&times;</span>
+        <div id="modalBody">
+            <!-- Conteúdo do modal será carregado aqui -->
+        </div>
+    </div>
+</div>
+
+<!-- Modal para mensagens (sucesso/erro/info) -->
+<div class="modal" id="messageModal">
+    <div class="modal-content modal-message">
+        <span class="modal-close" onclick="closeMessageModal()">&times;</span>
+        <div id="messageModalBody">
+            <!-- Conteúdo será preenchido dinamicamente -->
+        </div>
+    </div>
+</div>
+{% endblock %}
+
