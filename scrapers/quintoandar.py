@@ -23,7 +23,7 @@ class QuintoAndarScraper(BaseScraper):
             url = self._build_search_url(city, property_type, **filters)
             logger.info(f"Buscando imóveis em: {url}")
             
-            soup = self.get_page(url, use_selenium=False)
+            soup = self.get_page(url, use_selenium=True)
             if not soup:
                 return properties
             

@@ -21,11 +21,7 @@ class R3ImoveisScraper(BaseScraper):
             url = self._build_search_url(city, property_type, transaction_type, **filters)
             logger.info(f"Buscando imóveis em: {url}")
             
-            soup = self.get_page(url, use_selenium=False)
-            # Se falhou, tenta com Selenium
-            if not soup or (hasattr(soup, 'find') and not soup.find('body')):
-                logger.warning("Tentando com Selenium...")
-                soup = self.get_page(url, use_selenium=True)
+            soup = self.get_page(url, use_selenium=True)
             
             if not soup:
                 return properties

@@ -349,7 +349,34 @@ class BaseScraper(ABC):
                         cleaned = cleaned.replace('.', '')
         
         try:
-            return float(cleaned)
+            value = float(cleaned)
+            
+            # Heurística para corrigir preços com 3 casas decimais após vírgula (formato especial QuintoAndar)
+            # Ex: "47.005,811" está sendo interpretado como 47005.811 quando deveria ser 4700.5811
+            # Detecta se o texto original tinha formato X.XXX,XXX (com 3 dígitos após vírgula)
+            original_text = str(text).strip()
+            if ',' in original_text:
+                # Conta dígitos após vírgula
+                after_comma = original_text.split(',')[-1].strip()
+                # Remove caracteres não numéricos
+                digits_after_comma = ''.join(c for c in after_comma if c.isdigit())
+                
+                # Se tem exatamente 3 dígitos após vírgula e valor > 10000, pode estar errado
+                # Ex: "47.005,811" -> 47005.811 -> deveria ser 4700.5811 (divide por 10)
+                if len(digits_after_comma) == 3 and value > 10000 and value < 100000:
+                    # Divide por 10 se o resultado fizer sentido (ex: < 50000)
+                    corrected = value / 10.0
+                    if corrected < 50000 and corrected > 100:
+                        logger.warning(f"Preço com 3 decimais detectado: {value} (texto: '{text}'). Corrigindo para {corrected}.")
+                        value = corrected
+            
+            # Heurística para corrigir preços em milhões que foram lidos como unidades
+            # Se o valor é muito alto (ex: > 10 milhões), divide por 1000
+            if value > 10000000:
+                logger.warning(f"Preço muito alto detectado: {value}. Tentando dividir por 1000.")
+                value /= 1000.0
+            
+            return value
         except:
             return None
     
