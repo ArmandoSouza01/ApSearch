@@ -14,81 +14,86 @@ class QuintoAndarScraper(BaseScraper):
         super().__init__('quintoandar')
         self.initialize_session()
     
-    def scrape(self, city: str, property_type: str = 'apartamento', 
+    def scrape(self, city: str, property_type: str = 'apartamento',
                transaction_type: str = 'aluguel', **filters) -> List[Dict]:
-        """Faz scraping de imóveis do QuintoAndar"""
-        properties = []
-        
-        try:
-            # O QuintoAndar geralmente usa API ou estrutura diferente
-            url = self._build_search_url(city, property_type, **filters)
-            logger.info(f"Buscando imóveis em: {url}")
-            
-            soup = self.get_page(url, use_selenium=True)
-            if not soup:
-                return properties
+        """Faz scraping de imóveis do QuintoAndar com paginação automática"""
+        all_properties = []
+        seen_links = set()  # Evita duplicatas
+        max_pages = 100  # Limite de segurança
 
-            # PRIORIDADE 1: Tenta extrair de JSON-LD (mais confiável)
-            logger.info("Tentando extração via JSON-LD...")
-            json_ld_properties = self._extract_from_json_ld(soup)
-            if json_ld_properties:
-                logger.info(f"Sucesso! Extraídas {len(json_ld_properties)} propriedades do JSON-LD")
-                # Normaliza e filtra localmente
+        try:
+            # Constrói a URL base de busca
+            base_url = self._build_search_url(city, property_type, **filters)
+            logger.info(f"Iniciando busca paginada em: {base_url}")
+
+            page = 1
+            while page <= max_pages:
+                # Adiciona número da página à URL
+                if page == 1:
+                    url = base_url
+                else:
+                    separator = '&' if '?' in base_url else '?'
+                    url = f"{base_url}{separator}pagina={page}"
+
+                logger.info(f"Buscando página {page}...")
+
+                # QuintoAndar precisa de Selenium sempre
+                soup = self.get_page(url, use_selenium=True)
+
+                if not soup:
+                    logger.warning(f"Falha ao acessar página {page}, parando paginação")
+                    break
+
+                # Extrai de JSON-LD (prioridade)
+                json_ld_properties = self._extract_from_json_ld(soup)
+
+                if not json_ld_properties:
+                    logger.info(f"Página {page} sem resultados JSON-LD, fim da paginação")
+                    break
+
+                logger.info(f"Página {page}: {len(json_ld_properties)} imóveis encontrados")
+
+                # Processa e filtra imóveis
+                page_count = 0
                 for prop_data in json_ld_properties:
                     try:
-                        # Aplica filtros locais ANTES de normalizar
-                        if not self._matches_filters(prop_data, filters):
-                            logger.debug(f"Imóvel filtrado localmente: {prop_data.get('link', 'sem link')}")
+                        link = prop_data.get('link')
+
+                        # Evita duplicatas
+                        if link and link in seen_links:
                             continue
 
+                        # Aplica filtros locais
+                        if not self._matches_filters(prop_data, filters):
+                            continue
+
+                        # Normaliza e adiciona
                         normalized = self.normalize_data(prop_data)
-                        properties.append(normalized)
+                        all_properties.append(normalized)
+
+                        if link:
+                            seen_links.add(link)
+                        page_count += 1
+
                     except Exception as e:
-                        logger.error(f"Erro ao normalizar propriedade do JSON-LD: {e}")
+                        logger.error(f"Erro ao processar imóvel: {e}")
                         continue
 
-                logger.info(f"Após filtragem local: {len(properties)} propriedades")
-                return properties
+                logger.info(f"Página {page}: {page_count} imóveis válidos após filtros (total: {len(all_properties)})")
 
-            # FALLBACK: HTML scraping se JSON-LD falhar
-            logger.warning("JSON-LD não retornou resultados, tentando HTML scraping...")
+                # Se a página retornou menos de 10 imóveis, provavelmente acabou
+                if len(json_ld_properties) < 10:
+                    logger.info(f"Página {page} retornou apenas {len(json_ld_properties)} imóveis, fim da paginação")
+                    break
 
-            listings = self._find_listings(soup)
+                page += 1
 
-            # Se não encontrou, tenta método genérico
-            if not listings:
-                logger.warning("Tentando método genérico...")
-                listings = find_all_possible_listings(soup)
-            
-            # Se ainda não encontrou, busca por links de imóveis
-            if not listings:
-                logger.warning("Buscando por links de imóveis...")
-                links = soup.find_all('a', href=True)
-                imovel_links = [l for l in links if '/alugar/imovel/' in l.get('href', '')]
-                logger.info(f"Encontrados {len(imovel_links)} links de imóveis")
-                
-                # Tenta encontrar elementos pais dos links
-                for link in imovel_links[:50]:  # Limita a 50
-                    parent = link.find_parent(['article', 'div', 'section'])
-                    if parent and parent not in listings:
-                        listings.append(parent)
-            
-            logger.info(f"Encontrados {len(listings)} anúncios")
-            
-            for listing in listings:
-                try:
-                    property_data = self.parse_property(listing)
-                    if property_data:
-                        normalized = self.normalize_data(property_data)
-                        properties.append(normalized)
-                except Exception as e:
-                    logger.error(f"Erro ao processar anúncio: {e}")
-                    continue
-            
+            logger.info(f"Paginação completa: {len(all_properties)} imóveis únicos em {page} página(s)")
+            return all_properties
+
         except Exception as e:
-            logger.error(f"Erro no scraping do QuintoAndar: {e}")
-        
-        return properties
+            logger.error(f"Erro no scraping paginado do QuintoAndar: {e}")
+            return all_properties
     
     def _build_search_url(self, city: str, property_type: str, **filters) -> str:
         """Constrói a URL de busca"""

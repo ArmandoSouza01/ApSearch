@@ -3,6 +3,7 @@ from scrapers.utils import find_all_possible_listings, save_html_for_debug
 from typing import List, Dict, Optional
 import logging
 import re
+import json
 
 logger = logging.getLogger(__name__)
 
@@ -13,44 +14,86 @@ class VivaRealScraper(BaseScraper):
         super().__init__('vivareal')
         self.initialize_session()
     
-    def scrape(self, city: str, property_type: str = 'apartamento', 
+    def scrape(self, city: str, property_type: str = 'apartamento',
                transaction_type: str = 'aluguel', **filters) -> List[Dict]:
-        """Faz scraping de imóveis do Viva Real"""
-        properties = []
-        
+        """Faz scraping de imóveis do Viva Real com paginação automática"""
+        all_properties = []
+        seen_links = set()  # Evita duplicatas
+        max_pages = 100  # Limite de segurança
+
         try:
-            url = self._build_search_url(city, property_type, transaction_type, **filters)
-            logger.info(f"Buscando imóveis em: {url}")
-            
-            soup = self.get_page(url)
-            if not soup:
-                return properties
-            
-            listings = self._find_listings(soup)
-            
-            # Se não encontrou, tenta método genérico
-            if not listings:
-                logger.warning("Tentando método genérico...")
-                listings = find_all_possible_listings(soup)
-                if not listings:
-                    save_html_for_debug(str(soup), f"vivareal_{city}")
-            
-            logger.info(f"Encontrados {len(listings)} anúncios")
-            
-            for listing in listings:
-                try:
-                    property_data = self.parse_property(listing)
-                    if property_data:
-                        normalized = self.normalize_data(property_data)
-                        properties.append(normalized)
-                except Exception as e:
-                    logger.error(f"Erro ao processar anúncio: {e}")
-                    continue
-            
+            # Constrói a URL base de busca
+            base_url = self._build_search_url(city, property_type, transaction_type, **filters)
+            logger.info(f"Iniciando busca paginada em: {base_url}")
+
+            page = 1
+            while page <= max_pages:
+                # Adiciona número da página à URL
+                if page == 1:
+                    url = base_url
+                else:
+                    separator = '&' if '?' in base_url else '?'
+                    url = f"{base_url}{separator}pagina={page}"
+
+                logger.info(f"Buscando página {page}...")
+
+                # VivaReal precisa de Selenium sempre
+                soup = self.get_page(url, use_selenium=True)
+
+                if not soup:
+                    logger.warning(f"Falha ao acessar página {page}, parando paginação")
+                    break
+
+                # Extrai de JSON-LD (prioridade)
+                json_ld_properties = self._extract_from_json_ld(soup)
+
+                if not json_ld_properties:
+                    logger.info(f"Página {page} sem resultados JSON-LD, fim da paginação")
+                    break
+
+                logger.info(f"Página {page}: {len(json_ld_properties)} imóveis encontrados")
+
+                # Processa e filtra imóveis
+                page_count = 0
+                for prop_data in json_ld_properties:
+                    try:
+                        link = prop_data.get('link')
+
+                        # Evita duplicatas
+                        if link and link in seen_links:
+                            continue
+
+                        # Aplica filtros locais
+                        if not self._matches_filters(prop_data, filters):
+                            continue
+
+                        # Normaliza e adiciona
+                        normalized = self.normalize_data(prop_data)
+                        all_properties.append(normalized)
+
+                        if link:
+                            seen_links.add(link)
+                        page_count += 1
+
+                    except Exception as e:
+                        logger.error(f"Erro ao processar imóvel: {e}")
+                        continue
+
+                logger.info(f"Página {page}: {page_count} imóveis válidos após filtros (total: {len(all_properties)})")
+
+                # Se a página retornou menos de 10 imóveis, provavelmente acabou
+                if len(json_ld_properties) < 10:
+                    logger.info(f"Página {page} retornou apenas {len(json_ld_properties)} imóveis, fim da paginação")
+                    break
+
+                page += 1
+
+            logger.info(f"Paginação completa: {len(all_properties)} imóveis únicos em {page} página(s)")
+            return all_properties
+
         except Exception as e:
-            logger.error(f"Erro no scraping do Viva Real: {e}")
-        
-        return properties
+            logger.error(f"Erro no scraping paginado do Viva Real: {e}")
+            return all_properties
     
     def _build_search_url(self, city: str, property_type: str, 
                          transaction_type: str, **filters) -> str:
@@ -216,8 +259,7 @@ class VivaRealScraper(BaseScraper):
             
             # Busca por padrões de texto para valores adicionais
             element_text = element.get_text()
-            import re
-            
+
             # Condomínio
             cond_match = re.search(r'condom[íi]nio[:\s]+R\$\s*([\d.,]+)', element_text, re.IGNORECASE)
             if cond_match:
@@ -307,4 +349,261 @@ class VivaRealScraper(BaseScraper):
                 if src not in photos:
                     photos.append(src)
         return photos[:10]
+
+    def _matches_filters(self, prop_data: Dict, filters: Dict) -> bool:
+        """
+        Verifica se a propriedade corresponde aos filtros aplicados
+        """
+        # Filtro de quartos (mínimo)
+        if filters.get('quartos') or filters.get('quartosMinimo'):
+            quartos_filter = filters.get('quartos') or filters.get('quartosMinimo')
+            quartos_prop = prop_data.get('bedrooms')
+            if quartos_prop and quartos_prop < quartos_filter:
+                logger.debug(f"Filtrado por quartos: tem {quartos_prop}, mínimo={quartos_filter}")
+                return False
+
+        # Filtro de preço máximo
+        if filters.get('precoTotalMaximo') or filters.get('precoMaximo'):
+            preco_max = filters.get('precoTotalMaximo') or filters.get('precoMaximo')
+            preco_prop = prop_data.get('price')
+            if preco_prop and preco_prop > preco_max:
+                logger.debug(f"Filtrado por preço: R$ {preco_prop} > R$ {preco_max}")
+                return False
+
+        # Filtro de preço mínimo
+        if filters.get('precoTotalMinimo') or filters.get('precoMinimo'):
+            preco_min = filters.get('precoTotalMinimo') or filters.get('precoMinimo')
+            preco_prop = prop_data.get('price')
+            if preco_prop and preco_prop < preco_min:
+                logger.debug(f"Filtrado por preço: R$ {preco_prop} < R$ {preco_min}")
+                return False
+
+        # Filtro de área máxima
+        if filters.get('areaMaxima'):
+            area_max = filters['areaMaxima']
+            area_prop = prop_data.get('area')
+            if area_prop and area_prop > area_max:
+                logger.debug(f"Filtrado por área: {area_prop} > {area_max}")
+                return False
+
+        # Filtro de área mínima
+        if filters.get('areaMinima'):
+            area_min = filters['areaMinima']
+            area_prop = prop_data.get('area')
+            if area_prop and area_prop < area_min:
+                logger.debug(f"Filtrado por área: {area_prop} < {area_min}")
+                return False
+
+        # Filtro de banheiros (mínimo)
+        if filters.get('banheiros') or filters.get('banheirosMinimo'):
+            banheiros_filter = filters.get('banheiros') or filters.get('banheirosMinimo')
+            banheiros_prop = prop_data.get('bathrooms')
+            if banheiros_prop and banheiros_prop < banheiros_filter:
+                logger.debug(f"Filtrado por banheiros: tem {banheiros_prop}, mínimo={banheiros_filter}")
+                return False
+
+        # Filtro de vagas (mínimo)
+        if filters.get('vagas') or filters.get('vagasMinimo'):
+            vagas_filter = filters.get('vagas') or filters.get('vagasMinimo')
+            vagas_prop = prop_data.get('parking_spots')
+            if vagas_prop and vagas_prop < vagas_filter:
+                logger.debug(f"Filtrado por vagas: tem {vagas_prop}, mínimo={vagas_filter}")
+                return False
+
+        return True
+
+    def _extract_from_json_ld(self, soup) -> List[Dict]:
+        """
+        Extrai dados de JSON-LD estruturado do Schema.org
+        VivaReal embeds structured data in <script type="application/ld+json">
+        """
+        properties = []
+
+        try:
+            # Busca todos os scripts JSON-LD
+            json_ld_scripts = soup.find_all('script', type='application/ld+json')
+            logger.info(f"Encontrados {len(json_ld_scripts)} scripts JSON-LD")
+
+            for script in json_ld_scripts:
+                try:
+                    if not script.string:
+                        continue
+
+                    data = json.loads(script.string)
+
+                    # VivaReal usa @type: "ItemList" para lista de resultados
+                    if isinstance(data, dict):
+                        # Trata ItemList (lista de resultados)
+                        if data.get('@type') == 'ItemList':
+                            items = data.get('itemListElement', [])
+                            logger.info(f"Encontrado ItemList com {len(items)} itens")
+                            for item in items:
+                                # Cada item é um ListItem com 'item' dentro
+                                if item.get('@type') == 'ListItem':
+                                    real_item = item.get('item')
+                                    if real_item:
+                                        prop_data = self._parse_json_ld_item(real_item)
+                                        if prop_data:
+                                            properties.append(prop_data)
+                                else:
+                                    # Caso seja direto
+                                    prop_data = self._parse_json_ld_item(item)
+                                    if prop_data:
+                                        properties.append(prop_data)
+
+                        # Trata item individual
+                        elif data.get('@type') in ['Apartment', 'House', 'RealEstateListing', 'Product', 'Place']:
+                            prop_data = self._parse_json_ld_item(data)
+                            if prop_data:
+                                properties.append(prop_data)
+
+                    elif isinstance(data, list):
+                        # Array de objetos JSON-LD
+                        for item in data:
+                            if item.get('@type') == 'ItemList':
+                                for sub_item in item.get('itemListElement', []):
+                                    if sub_item.get('@type') == 'ListItem':
+                                        real_item = sub_item.get('item')
+                                        if real_item:
+                                            prop_data = self._parse_json_ld_item(real_item)
+                                            if prop_data:
+                                                properties.append(prop_data)
+                            elif item.get('@type') in ['Apartment', 'House', 'RealEstateListing', 'Product']:
+                                prop_data = self._parse_json_ld_item(item)
+                                if prop_data:
+                                    properties.append(prop_data)
+
+                except json.JSONDecodeError as e:
+                    logger.debug(f"Falha ao parsear script JSON-LD: {e}")
+                    continue
+                except Exception as e:
+                    logger.error(f"Erro ao processar script JSON-LD: {e}")
+                    continue
+
+        except Exception as e:
+            logger.error(f"Erro na extração JSON-LD: {e}")
+
+        logger.info(f"Extraídas {len(properties)} propriedades do JSON-LD")
+        return properties
+
+    def _parse_json_ld_item(self, item: Dict) -> Optional[Dict]:
+        """
+        Parseia um item individual do JSON-LD (Apartment/RealEstateListing)
+        Retorna dicionário normalizado ou None
+        """
+        try:
+            data = {}
+
+            # Link/URL
+            url = item.get('url') or item.get('@id')
+            if url:
+                data['link'] = url if url.startswith('http') else self.base_url + url
+
+            # Preço - VivaReal usa offers.price
+            offers = item.get('offers', {})
+            if isinstance(offers, dict):
+                price = offers.get('price')
+                if price:
+                    try:
+                        data['price'] = float(price)
+                        logger.debug(f"JSON-LD preço (offers): {data['price']}")
+                    except (ValueError, TypeError):
+                        data['price'] = self.extract_number(str(price))
+                        logger.debug(f"JSON-LD preço (offers parseado): {data['price']}")
+
+            # Fallback: potentialAction.priceSpecification.price
+            if not data.get('price') and offers.get('potentialAction'):
+                potential = offers['potentialAction']
+                if isinstance(potential, dict):
+                    price_spec = potential.get('priceSpecification', {})
+                    if isinstance(price_spec, dict):
+                        price = price_spec.get('price')
+                        if price:
+                            try:
+                                data['price'] = float(price)
+                            except:
+                                data['price'] = self.extract_number(str(price))
+
+            # Endereço
+            address = item.get('address', {})
+            if isinstance(address, dict):
+                street = address.get('streetAddress', '')
+                neighborhood = address.get('addressLocality', '')  # VivaReal usa addressLocality para bairro
+                city = address.get('addressRegion', '')
+                state = address.get('addressCountry', 'BR')
+
+                # Constrói endereço completo
+                if street:
+                    data['address'] = street
+                elif neighborhood:
+                    data['address'] = neighborhood
+
+                data['neighborhood'] = neighborhood
+                data['city'] = city
+                data['state'] = state
+            elif isinstance(address, str):
+                data['address'] = address
+
+            # Nome/Título/Descrição
+            name = item.get('name') or item.get('title') or item.get('description')
+            if name:
+                data['description'] = name
+
+            # Quartos
+            bedrooms = item.get('numberOfBedrooms') or item.get('numberOfRooms')
+            if bedrooms:
+                data['bedrooms'] = int(bedrooms)
+
+            # Banheiros
+            bathrooms = item.get('numberOfBathroomsTotal') or item.get('bathrooms')
+            if bathrooms:
+                data['bathrooms'] = int(bathrooms)
+
+            # Vagas - VivaReal não tem parking_spots explicitamente no JSON-LD
+            # Tenta extrair da descrição
+            desc = data.get('description', '')
+            vagas_match = re.search(r'(\d+)\s*vaga', desc, re.IGNORECASE)
+            if vagas_match:
+                data['parking_spots'] = int(vagas_match.group(1))
+
+            # Área - VivaReal usa floorSize.value
+            floor_size = item.get('floorSize', {})
+            if isinstance(floor_size, dict):
+                area_value = floor_size.get('value')
+                if area_value:
+                    data['area'] = float(area_value)
+            elif floor_size:
+                try:
+                    data['area'] = float(floor_size)
+                except:
+                    pass
+
+            # Imagens
+            images = item.get('image', [])
+            if isinstance(images, list):
+                data['photos'] = images
+            elif isinstance(images, str):
+                data['photos'] = [images]
+
+            # Valida que tem dados mínimos suficientes
+            # Deve ter pelo menos preço OU (link E pelo menos 1 outro campo relevante)
+            has_price = data.get('price') is not None and data.get('price') > 0
+            has_link = data.get('link') is not None
+            has_other_data = any([
+                data.get('bedrooms'),
+                data.get('bathrooms'),
+                data.get('area'),
+                data.get('address'),
+                data.get('neighborhood')
+            ])
+
+            if has_price or (has_link and has_other_data):
+                return data
+            else:
+                logger.debug(f"Item JSON-LD ignorado por falta de dados: link={has_link}, price={has_price}, other_data={has_other_data}")
+                return None
+
+        except Exception as e:
+            logger.error(f"Erro ao parsear item JSON-LD: {e}")
+            return None
 
