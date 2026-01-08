@@ -5,6 +5,14 @@ from scrapers.quintoandar import QuintoAndarScraper
 from scrapers.loft import LoftScraper
 from scrapers.r3imoveis import R3ImoveisScraper
 from scrapers.chavesnamao import ChavesNaMaoScraper
+from scrapers.rodaimoveis import RodaImoveisScraper
+from scrapers.familiaimoveis import FamiliaImoveisScraper
+from scrapers.primesantos import PrimeSantosScraper
+from scrapers.mgfimoveis import MgfImoveisScraper
+from scrapers.acheisantos import AcheiSantosScraper
+from scrapers.kasaimoveis import KasaImoveisScraper
+from scrapers.invistaii import InvistaIIScraper
+from scrapers.cferreira import CFerreiraScraper
 from database.init_db import get_session
 from models.property import Property
 import json
@@ -24,7 +32,15 @@ class ScraperService:
             'quintoandar': QuintoAndarScraper(),
             'loft': LoftScraper(),
             'r3imoveis': R3ImoveisScraper(),
-            'chavesnamao': ChavesNaMaoScraper()
+            'chavesnamao': ChavesNaMaoScraper(),
+            'rodaimoveis': RodaImoveisScraper(),
+            'familiaimoveis': FamiliaImoveisScraper(),
+            'primesantos': PrimeSantosScraper(),
+            'mgfimoveis': MgfImoveisScraper(),
+            'acheisantos': AcheiSantosScraper(),
+            'kasaimoveis': KasaImoveisScraper(),
+            'invistaii': InvistaIIScraper(),
+            'cferreira': CFerreiraScraper()
         }
     
     def scrape_all(self, city: str, property_type: str = 'apartamento', 
@@ -67,13 +83,55 @@ class ScraperService:
                 try:
                     properties = scraper.scrape(city, property_type, transaction_type, **filters)
                     logger.info(f"{site_name}: {len(properties)} imóveis encontrados pelo scraper")
+                    
+                    # Filtra propriedades por preço ANTES de processar
+                    preco_max = filters.get('precoTotalMaximo') or filters.get('precoMaximo')
+                    preco_min = filters.get('precoTotalMinimo') or filters.get('precoMinimo', 0)
+                    
+                    properties_filtered = []
+                    for prop in properties:
+                        prop_price = prop.get('price', 0) or 0
+                        
+                        # Calcula total_price se não tiver (price + condominium + iptu + etc)
+                        if not prop.get('total_price'):
+                            total = prop_price
+                            if prop.get('condominium'):
+                                total += prop.get('condominium', 0)
+                            if prop.get('iptu'):
+                                total += prop.get('iptu', 0)
+                            if prop.get('water'):
+                                total += prop.get('water', 0)
+                            if prop.get('electricity'):
+                                total += prop.get('electricity', 0)
+                            if prop.get('other_fees'):
+                                total += prop.get('other_fees', 0)
+                            prop['total_price'] = total
+                        
+                        # Usa total_price para validação
+                        price_to_check = prop.get('total_price', prop_price)
+                        
+                        # Valida preço mínimo
+                        if preco_min and price_to_check and price_to_check < preco_min:
+                            logger.debug(f"{site_name}: Imóvel pulado - preço {price_to_check:.2f} abaixo do mínimo {preco_min}")
+                            continue
+                        
+                        # Valida preço máximo
+                        if preco_max and price_to_check and price_to_check > preco_max:
+                            logger.info(f"{site_name}: Imóvel FILTRADO - preço R$ {price_to_check:.2f} acima do máximo R$ {preco_max}")
+                            continue
+                        
+                        properties_filtered.append(prop)
+                    
+                    logger.info(f"{site_name}: {len(properties_filtered)} imóveis após filtrar por preço (min: {preco_min}, max: {preco_max})")
+                    
                     stats['by_site'][site_name] = {
                         'found': len(properties),
+                        'filtered': len(properties_filtered),
                         'saved': 0,
                         'updated': 0
                     }
                     
-                    for idx, prop_data in enumerate(properties):
+                    for idx, prop_data in enumerate(properties_filtered):
                         logger.debug(f"{site_name}: Processando imóvel {idx+1}/{len(properties)}")
                         try:
                             # Valida campos obrigatórios
@@ -244,8 +302,8 @@ class ScraperService:
                             session.rollback()
                             continue
                     
-                    stats['total_found'] += len(properties)
-                    logger.info(f"Scraping do {site_name} concluído: {len(properties)} imóveis encontrados")
+                    stats['total_found'] += len(properties_filtered)
+                    logger.info(f"Scraping do {site_name} concluído: {len(properties)} imóveis encontrados, {len(properties_filtered)} dentro do filtro de preço")
                     
                 except Exception as e:
                     logger.error(f"Erro no scraping do {site_name}: {e}")

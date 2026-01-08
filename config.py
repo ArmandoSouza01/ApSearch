@@ -20,7 +20,15 @@ class Config:
         'quintoandar': 'https://www.quintoandar.com.br',
         'loft': 'https://www.loft.com.br',
         'r3imoveis': 'https://www.r3imov.com.br',
-        'chavesnamao': 'https://www.chavesnamao.com.br'
+        'chavesnamao': 'https://www.chavesnamao.com.br',
+        'rodaimoveis': 'https://www.rodaimoveis.com.br',
+        'familiaimoveis': 'https://www.familiaimoveis.com.br',
+        'primesantos': 'https://www.primesantosimoveis.com.br',
+        'mgfimoveis': 'https://www.mgfimoveis.com.br',
+        'acheisantos': 'https://www.acheisantosimoveis.com.br',
+        'kasaimoveis': 'https://www.kasaimoveislitoral.com.br',
+        'invistaii': 'https://www.invistaii.com.br',
+        'cferreira': 'https://cferreiraimoveis.com.br'
     }
     
     # Default cities (formato: cidade-estado)
