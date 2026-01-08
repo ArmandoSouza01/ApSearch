@@ -419,20 +419,14 @@ def get_stats():
                           func.coalesce(Property.water, 0) + \
                           func.coalesce(Property.electricity, 0) + \
                           func.coalesce(Property.other_fees, 0)
-        
-        # Usa subquery para calcular estatísticas com total_price
-        stats_subquery = session.query(
-            total_price_expr.label('total_price')
-        ).select_from(
-            query_stats.subquery()
-        ).subquery()
-        
-        avg_price = session.query(func.avg(stats_subquery.c.total_price)).scalar() or 0
-        min_price = session.query(func.min(stats_subquery.c.total_price)).scalar() or 0
-        max_price = session.query(func.max(stats_subquery.c.total_price)).scalar() or 0
-        
-        # Área média
-        avg_area = session.query(func.avg(Property.area)).scalar() or 0
+
+        # Calcula estatísticas diretamente de query_stats usando total_price_expr
+        avg_price = query_stats.with_entities(func.avg(total_price_expr)).scalar() or 0
+        min_price = query_stats.with_entities(func.min(total_price_expr)).scalar() or 0
+        max_price = query_stats.with_entities(func.max(total_price_expr)).scalar() or 0
+
+        # Área média (usando query_stats para evitar duplicatas)
+        avg_area = query_stats.with_entities(func.avg(Property.area)).scalar() or 0
         
         # Por site (usando total_price e sem duplicatas)
         by_site = {}
@@ -440,26 +434,16 @@ def get_stats():
         for (site,) in sites:
             site_query = query_stats.filter(Property.site_origin == site)
             count = site_query.count()
-            site_total_expr = func.coalesce(Property.price, 0) + \
-                             func.coalesce(Property.condominium, 0) + \
-                             func.coalesce(Property.iptu, 0)
-            # Calcula média usando subquery com total_price completo
+
+            # Calcula média usando total_price completo (mesmo que o cálculo geral)
             site_total_expr = func.coalesce(Property.price, 0) + \
                              func.coalesce(Property.condominium, 0) + \
                              func.coalesce(Property.iptu, 0) + \
                              func.coalesce(Property.water, 0) + \
                              func.coalesce(Property.electricity, 0) + \
                              func.coalesce(Property.other_fees, 0)
-            site_stats = session.query(site_total_expr.label('total')).filter(
-                Property.site_origin == site
-            ).join(
-                subquery,
-                and_(
-                    Property.link == subquery.c.link,
-                    Property.id == subquery.c.max_id
-                )
-            ).subquery()
-            avg = session.query(func.avg(site_stats.c.total)).scalar() or 0
+
+            avg = site_query.with_entities(func.avg(site_total_expr)).scalar() or 0
             by_site[site] = {
                 'count': count,
                 'avg_price': round(avg, 2)

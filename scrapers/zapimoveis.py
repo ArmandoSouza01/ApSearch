@@ -44,7 +44,32 @@ class ZapImoveisScraper(BaseScraper):
             if not soup:
                 logger.error("Falha ao acessar página de busca")
                 return properties
-            
+
+            # PRIORIDADE 1: Tenta extrair de JSON-LD (mais confiável)
+            logger.info("Tentando extração via JSON-LD...")
+            json_ld_properties = self._extract_from_json_ld(soup)
+            if json_ld_properties:
+                logger.info(f"Sucesso! Extraídas {len(json_ld_properties)} propriedades do JSON-LD")
+                # Normaliza e filtra localmente
+                for prop_data in json_ld_properties:
+                    try:
+                        # Aplica filtros locais ANTES de normalizar
+                        if not self._matches_filters(prop_data, filters):
+                            logger.debug(f"Imóvel filtrado localmente: {prop_data.get('link', 'sem link')}")
+                            continue
+
+                        normalized = self.normalize_data(prop_data)
+                        properties.append(normalized)
+                    except Exception as e:
+                        logger.error(f"Erro ao normalizar propriedade do JSON-LD: {e}")
+                        continue
+
+                logger.info(f"Após filtragem local: {len(properties)} imóveis")
+                return properties
+
+            # FALLBACK: HTML scraping se JSON-LD falhar
+            logger.warning("JSON-LD não retornou resultados, tentando HTML scraping...")
+
             # Tenta encontrar os anúncios na página
             listings = self._find_listings(soup)
             
@@ -93,21 +118,30 @@ class ZapImoveisScraper(BaseScraper):
         
         return properties
     
-    def _build_search_url(self, city: str, property_type: str, 
+    def _build_search_url(self, city: str, property_type: str,
                          transaction_type: str, **filters) -> str:
         """Constrói a URL de busca com os filtros"""
-        # Zap Imóveis usa formato: /{transaction_type}/{property_type}s/{estado}+{cidade}/{quartos}-quarto/?transacao=...&onde=...&tipos=...&banheiros=...&quartos=...&precoMaximo=...&areaMaxima=...
-        # Exemplo: https://www.zapimoveis.com.br/aluguel/apartamentos/sp+santos/1-quarto/?transacao=aluguel&onde=...&tipos=...&banheiros=...&quartos=...&precoMaximo=4500&areaMaxima=1000
-        
-        # Normaliza cidade
-        city_parts = city.lower().replace(' ', '-').split('-')
-        if len(city_parts) >= 2:
-            cidade_nome = city_parts[0]
-            estado = city_parts[-1] if len(city_parts[-1]) == 2 else 'sp'
+        # Formato: /aluguel/apartamentos/sp+santos/1-quarto/?transacao=aluguel&tipos=...&quartos=...&precoMaximo=...
+
+        # Normaliza cidade: extrai nome e estado
+        # Entrada pode ser: 'santos-sp', 'sao-paulo-sp', 'santos'
+        city_lower = city.lower().replace(' ', '-')
+
+        # Se tem "-brasil", remove
+        if '-brasil' in city_lower:
+            city_lower = city_lower.replace('-brasil', '')
+
+        # Separa cidade e estado
+        parts = city_lower.split('-')
+        if len(parts) >= 2 and len(parts[-1]) == 2:
+            # Último elemento é estado
+            estado = parts[-1]
+            cidade_nome = '-'.join(parts[:-1])  # Junta o resto (para "sao-paulo")
         else:
-            cidade_nome = city.lower().replace(' ', '-')
+            # Sem estado identificável, assume SP
             estado = 'sp'
-        
+            cidade_nome = city_lower
+
         # Mapeia tipos (plural)
         tipo_map = {
             'apartamento': 'apartamentos',
@@ -116,48 +150,57 @@ class ZapImoveisScraper(BaseScraper):
             'studio': 'kitnets'
         }
         tipo_plural = tipo_map.get(property_type.lower(), 'apartamentos')
-        
-        # Quartos
+        tipo_singular = property_type.lower()
+
+        # Quartos para path (usa 1 se não especificado)
         quartos = filters.get('quartos') or filters.get('quartosMinimo') or 1
-        
+
         # Constrói base URL
         base = f"{self.base_url}/{transaction_type}/{tipo_plural}/{estado}+{cidade_nome}/{quartos}-quarto/"
-        
-        # Parâmetros
+
+        # Parâmetros query
         params = []
         params.append(f"transacao={transaction_type}")
-        
-        # Onde (coordenadas - pode ser simplificado)
-        params.append(f"onde=,São+Paulo,{cidade_nome.capitalize()},,,,,city,BR>Sao+Paulo>NULL>{cidade_nome.capitalize()}")
-        
-        # Tipos
-        tipos_list = [f"{tipo_map.get(property_type.lower(), 'apartamento')}_residencial"]
-        if property_type.lower() == 'apartamento':
-            tipos_list.extend(['kitnet_residencial', 'casa_residencial'])
-        params.append(f"tipos={'%2C'.join(tipos_list)}")
-        
+
+        # Tipos - apenas o tipo solicitado (não adiciona extras!)
+        params.append(f"tipos={tipo_singular}_residencial")
+
+        # Quartos - permite range para pegar resultados similares
+        # Se usuário quer 1 quarto, aceita 1,2,3,4
+        quartos_list = [str(i) for i in range(int(quartos), min(int(quartos) + 4, 5))]
+        params.append(f"quartos={','.join(quartos_list)}")
+
         # Banheiros
         banheiros = filters.get('banheiros') or filters.get('banheirosMinimo')
         if banheiros:
-            banheiros_list = [str(i) for i in range(int(banheiros), 5)]
-            params.append(f"banheiros={'%2C'.join(banheiros_list)}")
-        
-        # Quartos (range)
-        quartos_list = [str(i) for i in range(int(quartos), 5)]
-        params.append(f"quartos={'%2C'.join(quartos_list)}")
-        
+            banheiros_list = [str(i) for i in range(int(banheiros), min(int(banheiros) + 4, 5))]
+            params.append(f"banheiros={','.join(banheiros_list)}")
+
         # Preço máximo
         preco_max = filters.get('precoTotalMaximo') or filters.get('precoMaximo')
         if preco_max:
             params.append(f"precoMaximo={preco_max}")
-        
+
+        # Preço mínimo
+        preco_min = filters.get('precoTotalMinimo') or filters.get('precoMinimo')
+        if preco_min:
+            params.append(f"precoMinimo={preco_min}")
+
         # Área máxima
         area_max = filters.get('areaMaxima')
         if area_max:
             params.append(f"areaMaxima={area_max}")
-        
+
+        # Área mínima
+        area_min = filters.get('areaMinima')
+        if area_min:
+            params.append(f"areaMinima={area_min}")
+
         base += "?" + "&".join(params)
-        
+
+        logger.info(f"ZapImóveis URL construída: {base}")
+        logger.info(f"Filtros aplicados: {filters}")
+
         return base
     
     def _find_listings(self, soup) -> List:
@@ -269,7 +312,6 @@ class ZapImoveisScraper(BaseScraper):
             # Se ainda não encontrou, busca por padrão R$ no texto
             if not data.get('price'):
                 element_text = element.get_text()
-                import re
                 price_match = re.search(r'R\$\s*([\d.,]+)', element_text)
                 if price_match:
                     data['price'] = self.extract_number(price_match.group(1))
@@ -439,6 +481,268 @@ class ZapImoveisScraper(BaseScraper):
                     
                 if src not in photos:
                     photos.append(src)
-        
+
         return photos[:10]  # Limita a 10 fotos
+
+    def _matches_filters(self, prop_data: Dict, filters: Dict) -> bool:
+        """
+        Verifica se a propriedade corresponde aos filtros aplicados
+        Necessário porque ZapImóveis usa ranges que podem incluir valores fora do desejado
+        """
+        # Filtro de quartos (mínimo)
+        if filters.get('quartos') or filters.get('quartosMinimo'):
+            quartos_filter = filters.get('quartos') or filters.get('quartosMinimo')
+            quartos_prop = prop_data.get('bedrooms')
+            if quartos_prop and quartos_prop < quartos_filter:
+                logger.debug(f"Filtrado por quartos: tem {quartos_prop}, mínimo={quartos_filter}")
+                return False
+
+        # Filtro de preço máximo
+        if filters.get('precoTotalMaximo') or filters.get('precoMaximo'):
+            preco_max = filters.get('precoTotalMaximo') or filters.get('precoMaximo')
+            preco_prop = prop_data.get('price')
+            if preco_prop and preco_prop > preco_max:
+                logger.debug(f"Filtrado por preço: R$ {preco_prop} > R$ {preco_max}")
+                return False
+
+        # Filtro de preço mínimo
+        if filters.get('precoTotalMinimo') or filters.get('precoMinimo'):
+            preco_min = filters.get('precoTotalMinimo') or filters.get('precoMinimo')
+            preco_prop = prop_data.get('price')
+            if preco_prop and preco_prop < preco_min:
+                logger.debug(f"Filtrado por preço: R$ {preco_prop} < R$ {preco_min}")
+                return False
+
+        # Filtro de área máxima
+        if filters.get('areaMaxima'):
+            area_max = filters['areaMaxima']
+            area_prop = prop_data.get('area')
+            if area_prop and area_prop > area_max:
+                logger.debug(f"Filtrado por área: {area_prop} > {area_max}")
+                return False
+
+        # Filtro de área mínima
+        if filters.get('areaMinima'):
+            area_min = filters['areaMinima']
+            area_prop = prop_data.get('area')
+            if area_prop and area_prop < area_min:
+                logger.debug(f"Filtrado por área: {area_prop} < {area_min}")
+                return False
+
+        # Filtro de banheiros (mínimo)
+        if filters.get('banheiros') or filters.get('banheirosMinimo'):
+            banheiros_filter = filters.get('banheiros') or filters.get('banheirosMinimo')
+            banheiros_prop = prop_data.get('bathrooms')
+            if banheiros_prop and banheiros_prop < banheiros_filter:
+                logger.debug(f"Filtrado por banheiros: tem {banheiros_prop}, mínimo={banheiros_filter}")
+                return False
+
+        # Filtro de vagas (mínimo)
+        if filters.get('vagas') or filters.get('vagasMinimo'):
+            vagas_filter = filters.get('vagas') or filters.get('vagasMinimo')
+            vagas_prop = prop_data.get('parking_spots')
+            if vagas_prop and vagas_prop < vagas_filter:
+                logger.debug(f"Filtrado por vagas: tem {vagas_prop}, mínimo={vagas_filter}")
+                return False
+
+        return True
+
+    def _extract_from_json_ld(self, soup) -> List[Dict]:
+        """
+        Extrai dados de JSON-LD estruturado do Schema.org
+        ZapImóveis embeds structured data in <script type="application/ld+json">
+        """
+        properties = []
+
+        try:
+            # Busca todos os scripts JSON-LD
+            json_ld_scripts = soup.find_all('script', type='application/ld+json')
+            logger.info(f"Encontrados {len(json_ld_scripts)} scripts JSON-LD")
+
+            for script in json_ld_scripts:
+                try:
+                    if not script.string:
+                        continue
+
+                    data = json.loads(script.string)
+
+                    # ZapImóveis usa @type: "ItemList" para lista de resultados
+                    if isinstance(data, dict):
+                        # Trata ItemList (lista de resultados)
+                        if data.get('@type') == 'ItemList':
+                            items = data.get('itemListElement', [])
+                            logger.info(f"Encontrado ItemList com {len(items)} itens")
+                            for item in items:
+                                # Cada item é um ListItem com 'item' dentro
+                                if item.get('@type') == 'ListItem':
+                                    real_item = item.get('item')
+                                    if real_item:
+                                        prop_data = self._parse_json_ld_item(real_item)
+                                        if prop_data:
+                                            properties.append(prop_data)
+                                else:
+                                    # Caso seja direto
+                                    prop_data = self._parse_json_ld_item(item)
+                                    if prop_data:
+                                        properties.append(prop_data)
+
+                        # Trata item individual
+                        elif data.get('@type') in ['RealEstateListing', 'Product', 'Apartment', 'Place']:
+                            prop_data = self._parse_json_ld_item(data)
+                            if prop_data:
+                                properties.append(prop_data)
+
+                    elif isinstance(data, list):
+                        # Array de objetos JSON-LD
+                        for item in data:
+                            if item.get('@type') == 'ItemList':
+                                for sub_item in item.get('itemListElement', []):
+                                    if sub_item.get('@type') == 'ListItem':
+                                        real_item = sub_item.get('item')
+                                        if real_item:
+                                            prop_data = self._parse_json_ld_item(real_item)
+                                            if prop_data:
+                                                properties.append(prop_data)
+                            elif item.get('@type') in ['RealEstateListing', 'Product', 'Apartment']:
+                                prop_data = self._parse_json_ld_item(item)
+                                if prop_data:
+                                    properties.append(prop_data)
+
+                except json.JSONDecodeError as e:
+                    logger.debug(f"Falha ao parsear script JSON-LD: {e}")
+                    continue
+                except Exception as e:
+                    logger.error(f"Erro ao processar script JSON-LD: {e}")
+                    continue
+
+        except Exception as e:
+            logger.error(f"Erro na extração JSON-LD: {e}")
+
+        logger.info(f"Extraídas {len(properties)} propriedades do JSON-LD")
+        return properties
+
+    def _parse_json_ld_item(self, item: Dict) -> Optional[Dict]:
+        """
+        Parseia um item individual do JSON-LD (RealEstateListing)
+        Retorna dicionário normalizado ou None
+        """
+        try:
+            data = {}
+
+            # Link/URL
+            url = item.get('url') or item.get('@id')
+            if url:
+                data['link'] = url if url.startswith('http') else self.base_url + url
+
+            # DEBUG: Log da estrutura do item se não tiver preço
+            if not item.get('offers') or not item.get('offers', {}).get('price'):
+                logger.warning(f"Item JSON-LD sem preço detectado. @type: {item.get('@type')}, keys: {list(item.keys())[:10]}")
+
+            # Preço - ZapImóveis usa offers.price
+            offers = item.get('offers', {})
+            if isinstance(offers, dict):
+                price = offers.get('price')
+                if price:
+                    try:
+                        data['price'] = float(price)
+                        logger.debug(f"JSON-LD preço (offers): {data['price']}")
+                    except (ValueError, TypeError):
+                        data['price'] = self.extract_number(str(price))
+                        logger.debug(f"JSON-LD preço (offers parseado): {data['price']}")
+
+            # Fallback: potentialAction.priceSpecification.price
+            if not data.get('price') and offers.get('potentialAction'):
+                potential = offers['potentialAction']
+                if isinstance(potential, dict):
+                    price_spec = potential.get('priceSpecification', {})
+                    if isinstance(price_spec, dict):
+                        price = price_spec.get('price')
+                        if price:
+                            try:
+                                data['price'] = float(price)
+                            except:
+                                data['price'] = self.extract_number(str(price))
+
+            # Endereço
+            address = item.get('address', {})
+            if isinstance(address, dict):
+                street = address.get('streetAddress', '')
+                neighborhood = address.get('addressLocality', '')
+                city = address.get('addressRegion', '')
+                state = address.get('addressCountry', 'BR')
+
+                # Constrói endereço completo
+                if street and neighborhood:
+                    data['address'] = f"{street}, {neighborhood}"
+                elif street:
+                    data['address'] = street
+                elif neighborhood:
+                    data['address'] = neighborhood
+
+                data['neighborhood'] = neighborhood
+                data['city'] = city
+                data['state'] = state
+            elif isinstance(address, str):
+                data['address'] = address
+
+            # Nome/Título/Descrição
+            name = item.get('name') or item.get('title') or item.get('description')
+            if name:
+                data['description'] = name
+
+            # Quartos - ZapImóveis usa numberOfBedrooms e numberOfRooms
+            bedrooms = item.get('numberOfBedrooms') or item.get('numberOfRooms')
+            if bedrooms:
+                data['bedrooms'] = int(bedrooms)
+
+            # Banheiros
+            bathrooms = item.get('numberOfBathroomsTotal') or item.get('bathrooms')
+            if bathrooms:
+                data['bathrooms'] = int(bathrooms)
+
+            # Vagas
+            parking = item.get('numberOfParkingSpaces') or item.get('parking_spots')
+            if parking:
+                data['parking_spots'] = int(parking)
+
+            # Área - ZapImóveis usa floorSize.value
+            floor_size = item.get('floorSize', {})
+            if isinstance(floor_size, dict):
+                area_value = floor_size.get('value')
+                if area_value:
+                    data['area'] = float(area_value)
+            elif floor_size:
+                try:
+                    data['area'] = float(floor_size)
+                except:
+                    pass
+
+            # Imagens
+            images = item.get('image', [])
+            if isinstance(images, list):
+                data['photos'] = images
+            elif isinstance(images, str):
+                data['photos'] = [images]
+
+            # Valida que tem dados mínimos suficientes
+            # Deve ter pelo menos preço OU (link E pelo menos 1 outro campo relevante)
+            has_price = data.get('price') is not None and data.get('price') > 0
+            has_link = data.get('link') is not None
+            has_other_data = any([
+                data.get('bedrooms'),
+                data.get('bathrooms'),
+                data.get('area'),
+                data.get('address'),
+                data.get('neighborhood')
+            ])
+
+            if has_price or (has_link and has_other_data):
+                return data
+            else:
+                logger.debug(f"Item JSON-LD ignorado por falta de dados: link={has_link}, price={has_price}, other_data={has_other_data}")
+                return None
+
+        except Exception as e:
+            logger.error(f"Erro ao parsear item JSON-LD: {e}")
+            return None
 

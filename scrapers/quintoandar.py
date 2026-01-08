@@ -376,12 +376,12 @@ class QuintoAndarScraper(BaseScraper):
         Verifica se a propriedade corresponde aos filtros aplicados
         Necessário porque QuintoAndar usa faixas de preço que podem incluir valores acima do desejado
         """
-        # Filtro de quartos
-        if filters.get('quartos'):
-            quartos_filter = filters['quartos']
+        # Filtro de quartos (mínimo)
+        if filters.get('quartos') or filters.get('quartosMinimo'):
+            quartos_filter = filters.get('quartos') or filters.get('quartosMinimo')
             quartos_prop = prop_data.get('bedrooms')
-            if quartos_prop and quartos_prop != quartos_filter:
-                logger.debug(f"Filtrado por quartos: tem {quartos_prop}, filtro={quartos_filter}")
+            if quartos_prop and quartos_prop < quartos_filter:
+                logger.debug(f"Filtrado por quartos: tem {quartos_prop}, mínimo={quartos_filter}")
                 return False
 
         # Filtro de preço máximo
@@ -416,12 +416,20 @@ class QuintoAndarScraper(BaseScraper):
                 logger.debug(f"Filtrado por área: {area_prop} < {area_min}")
                 return False
 
-        # Filtro de banheiros
-        if filters.get('banheiros'):
-            banheiros_filter = filters['banheiros']
+        # Filtro de banheiros (mínimo)
+        if filters.get('banheiros') or filters.get('banheirosMinimo'):
+            banheiros_filter = filters.get('banheiros') or filters.get('banheirosMinimo')
             banheiros_prop = prop_data.get('bathrooms')
             if banheiros_prop and banheiros_prop < banheiros_filter:
                 logger.debug(f"Filtrado por banheiros: tem {banheiros_prop}, mínimo={banheiros_filter}")
+                return False
+
+        # Filtro de vagas (mínimo)
+        if filters.get('vagas') or filters.get('vagasMinimo'):
+            vagas_filter = filters.get('vagas') or filters.get('vagasMinimo')
+            vagas_prop = prop_data.get('parking_spots')
+            if vagas_prop and vagas_prop < vagas_filter:
+                logger.debug(f"Filtrado por vagas: tem {vagas_prop}, mínimo={vagas_filter}")
                 return False
 
         return True
@@ -585,11 +593,23 @@ class QuintoAndarScraper(BaseScraper):
             elif isinstance(images, str):
                 data['photos'] = [images]
 
-            # Valida que tem dados mínimos
-            if data.get('price') or data.get('link'):
-                return data
+            # Valida que tem dados mínimos suficientes
+            # Deve ter pelo menos preço OU (link E pelo menos 1 outro campo relevante)
+            has_price = data.get('price') is not None and data.get('price') > 0
+            has_link = data.get('link') is not None
+            has_other_data = any([
+                data.get('bedrooms'),
+                data.get('bathrooms'),
+                data.get('area'),
+                data.get('address'),
+                data.get('neighborhood')
+            ])
 
-            return None
+            if has_price or (has_link and has_other_data):
+                return data
+            else:
+                logger.debug(f"Item JSON-LD ignorado por falta de dados: link={has_link}, price={has_price}, other_data={has_other_data}")
+                return None
 
         except Exception as e:
             logger.error(f"Erro ao parsear item JSON-LD: {e}")
